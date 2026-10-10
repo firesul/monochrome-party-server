@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 3001;
+const PRIMARY_PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 8080;
 const USERS_FILE = path.join(__dirname, 'users.json');
 
 // --- User Storage ---
@@ -64,8 +64,8 @@ function getUserByToken(token) {
     return session.user;
 }
 
-// --- HTTP Server ---
-const server = http.createServer((req, res) => {
+// --- HTTP Request Handler ---
+function handleHttpRequest(req, res) {
     // CORS
     const origin = req.headers.origin || '*';
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -245,7 +245,7 @@ const server = http.createServer((req, res) => {
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Not Found' } }));
-});
+}
 
 // --- Listening Parties State ---
 // partyId -> { id, name, hostToken, hostMemberId, current_track, is_playing, playback_time, playback_timestamp, queue, expand, members: Map(), messages: [], requests: [] }
@@ -302,7 +302,7 @@ function sendMsg(ws, data) {
 // --- WebSocket Server ---
 const wss = new WebSocketServer({ noServer: true });
 
-server.on('upgrade', (request, socket, head) => {
+function handleUpgrade(request, socket, head) {
     const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     if (url.pathname === '/api/parties/ws' || url.pathname === '/api/parties/ws/') {
         wss.handleUpgrade(request, socket, head, (ws) => {
@@ -311,7 +311,7 @@ server.on('upgrade', (request, socket, head) => {
     } else {
         socket.destroy();
     }
-});
+}
 
 wss.on('connection', (ws) => {
     console.log('[WS] Cliente conectado');
@@ -585,11 +585,28 @@ wss.on('connection', (ws) => {
     });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+const server = http.createServer(handleHttpRequest);
+server.on('upgrade', handleUpgrade);
+
+server.listen(PRIMARY_PORT, '0.0.0.0', () => {
     console.log(`=======================================================`);
     console.log(` Monochrome Auth & Listening Parties Server`);
-    console.log(` Corriendo en: http://0.0.0.0:${PORT}`);
-    console.log(` Health check: http://localhost:${PORT}/health`);
-    console.log(` WebSocket:    ws://localhost:${PORT}/api/parties/ws`);
+    console.log(` Corriendo en puerto primario: ${PRIMARY_PORT}`);
+    console.log(` Health check: /health`);
+    console.log(` WebSocket:    /api/parties/ws`);
     console.log(`=======================================================`);
 });
+
+// Listener secundario en puertos estándar (8080, 3001) para garantizar que Railway o local siempre respondan
+const OTHER_PORTS = [8080, 3001].filter(p => p !== PRIMARY_PORT);
+for (const secPort of OTHER_PORTS) {
+    try {
+        const secServer = http.createServer(handleHttpRequest);
+        secServer.on('upgrade', handleUpgrade);
+        secServer.listen(secPort, '0.0.0.0', () => {
+            console.log(`[MultiPort] También escuchando en puerto secundario: ${secPort}`);
+        }).on('error', (err) => {
+            console.log(`[MultiPort] Puerto ${secPort} omitido (${err.message})`);
+        });
+    } catch (_e) {}
+}
