@@ -1,0 +1,10 @@
+{
+  "saul@test.com": {
+    "id": "usr_mv2yikyf_taet8",
+    "email": "saul@test.com",
+    "password": "123",
+    "name": "saul",
+    "avatar_url": "https://api.dicebear.com/9.x/identicon/svg?seed=saul",
+    "createdAt": 1791670768791
+  }
+}
