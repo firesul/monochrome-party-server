@@ -501,7 +501,7 @@ wss.on('connection', (ws) => {
             party.is_playing = payload.is_playing;
             party.playback_time = payload.playback_time;
             party.playback_timestamp = payload.playback_timestamp || Date.now();
-            if (Array.isArray(payload.queue)) {
+            if (Array.isArray(payload.queue) && payload.syncQueue) {
                 party.queue = payload.queue;
             }
 
@@ -510,6 +510,147 @@ wss.on('connection', (ws) => {
                 type: 'party',
                 party: sanitizeParty(party)
             }, ws);
+            return;
+        }
+
+        // 3.1 QUEUE: ADD SONG (Cualquier miembro o anfitrión puede añadir a la cola)
+        if (type === 'queue:add') {
+            if (!payload.track) return;
+            const track = payload.track;
+            const queueItem = {
+                queueId: 'q_' + Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 5),
+                ...track,
+                requestedBy: member.name || 'Miembro',
+                requestedById: member.id,
+                addedAt: Date.now()
+            };
+
+            if (!Array.isArray(party.queue)) {
+                party.queue = [];
+            }
+
+            const hadNoTrack = !party.current_track;
+            if (hadNoTrack) {
+                party.current_track = queueItem;
+                party.is_playing = true;
+                party.playback_time = 0;
+                party.playback_timestamp = Date.now();
+            } else {
+                party.queue.push(queueItem);
+            }
+
+            // También mantener party.requests sincronizado para compatibilidad
+            party.requests.push({
+                id: queueItem.queueId,
+                track: queueItem,
+                requested_by: member.name,
+                requestedBy: member.name,
+                timestamp: Date.now()
+            });
+            if (party.requests.length > 50) party.requests.shift();
+
+            // Mensaje de sistema en el chat
+            const chatMsg = {
+                id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+                sender: {
+                    id: 'system',
+                    name: 'Party',
+                    avatar_url: `https://api.dicebear.com/9.x/bottts/svg?seed=party`
+                },
+                content: `🎵 ${member.name} agregó "${track.title || 'una canción'}" ${hadNoTrack ? 'a reproducir ahora' : 'a la cola'}`,
+                timestamp: Date.now()
+            };
+            party.messages.push(chatMsg);
+            if (party.messages.length > 100) party.messages.shift();
+
+            broadcastToParty(party, {
+                type: 'party',
+                party: sanitizeParty(party)
+            });
+            broadcastToParty(party, {
+                type: 'requests',
+                requests: party.requests
+            });
+            broadcastToParty(party, {
+                type: 'message',
+                message: chatMsg
+            });
+            return;
+        }
+
+        // 3.2 QUEUE: REMOVE SONG
+        if (type === 'queue:remove') {
+            const queueId = payload.queueId;
+            const trackId = payload.trackId;
+            if (!Array.isArray(party.queue)) party.queue = [];
+
+            const itemToRemove = party.queue.find(q => q.queueId === queueId || (trackId && (q.id === trackId || q.trackId === trackId)));
+            if (itemToRemove && (member.is_host || itemToRemove.requestedById === member.id)) {
+                party.queue = party.queue.filter(q => q !== itemToRemove);
+                party.requests = party.requests.filter(r => r.id !== queueId && r.track?.id !== trackId);
+                broadcastToParty(party, {
+                    type: 'party',
+                    party: sanitizeParty(party)
+                });
+                broadcastToParty(party, {
+                    type: 'requests',
+                    requests: party.requests
+                });
+            }
+            return;
+        }
+
+        // 3.3 QUEUE: NEXT / ADVANCE
+        if (type === 'queue:next' || type === 'playback:next') {
+            if (!Array.isArray(party.queue)) party.queue = [];
+
+            if (party.queue.length > 0) {
+                const nextTrack = party.queue.shift();
+                party.requests = party.requests.filter(r => r.id !== nextTrack.queueId);
+                party.current_track = nextTrack;
+                party.is_playing = true;
+                party.playback_time = 0;
+                party.playback_timestamp = Date.now();
+            } else {
+                party.current_track = null;
+                party.is_playing = false;
+                party.playback_time = 0;
+                party.playback_timestamp = Date.now();
+            }
+
+            broadcastToParty(party, {
+                type: 'party',
+                party: sanitizeParty(party)
+            });
+            broadcastToParty(party, {
+                type: 'requests',
+                requests: party.requests
+            });
+            return;
+        }
+
+        // 3.4 QUEUE: PLAY SPECIFIC NOW (Host only)
+        if (type === 'queue:play_now') {
+            const queueId = payload.queueId;
+            if (member.is_host && Array.isArray(party.queue)) {
+                const itemIndex = party.queue.findIndex(q => q.queueId === queueId);
+                if (itemIndex !== -1) {
+                    const [targetTrack] = party.queue.splice(itemIndex, 1);
+                    party.requests = party.requests.filter(r => r.id !== targetTrack.queueId);
+                    party.current_track = targetTrack;
+                    party.is_playing = true;
+                    party.playback_time = 0;
+                    party.playback_timestamp = Date.now();
+                    broadcastToParty(party, {
+                        type: 'party',
+                        party: sanitizeParty(party)
+                    });
+                    broadcastToParty(party, {
+                        type: 'requests',
+                        requests: party.requests
+                    });
+                }
+            }
             return;
         }
 
@@ -548,16 +689,41 @@ wss.on('connection', (ws) => {
             return;
         }
 
-        // 6. SONG REQUEST
+        // 6. SONG REQUEST (Compatibilidad con versiones anteriores)
         if (type === 'request') {
             if (!payload.track) return;
+            const track = payload.track;
+            const queueItem = {
+                queueId: 'q_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+                ...track,
+                requestedBy: member.name,
+                requestedById: member.id,
+                timestamp: Date.now()
+            };
+            if (!Array.isArray(party.queue)) party.queue = [];
+            const hadNoTrack = !party.current_track;
+            if (hadNoTrack) {
+                party.current_track = queueItem;
+                party.is_playing = true;
+                party.playback_time = 0;
+                party.playback_timestamp = Date.now();
+            } else {
+                party.queue.push(queueItem);
+            }
             const reqItem = {
-                id: 'req_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
-                track: payload.track,
+                id: queueItem.queueId,
+                track: queueItem,
+                requested_by: member.name,
                 requestedBy: member.name,
                 timestamp: Date.now()
             };
             party.requests.push(reqItem);
+            if (party.requests.length > 50) party.requests.shift();
+
+            broadcastToParty(party, {
+                type: 'party',
+                party: sanitizeParty(party)
+            });
             broadcastToParty(party, {
                 type: 'requests',
                 requests: party.requests
@@ -569,6 +735,13 @@ wss.on('connection', (ws) => {
         if (type === 'request:remove') {
             if (!payload.requestId) return;
             party.requests = party.requests.filter(r => r.id !== payload.requestId);
+            if (Array.isArray(party.queue)) {
+                party.queue = party.queue.filter(q => q.queueId !== payload.requestId);
+            }
+            broadcastToParty(party, {
+                type: 'party',
+                party: sanitizeParty(party)
+            });
             broadcastToParty(party, {
                 type: 'requests',
                 requests: party.requests
