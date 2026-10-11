@@ -1,4 +1,5 @@
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
@@ -86,6 +87,52 @@ function handleHttpRequest(req, res) {
     if (pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'ok', timestamp: Date.now() }));
+        return;
+    }
+
+    // Tracks API & Audio Streaming Proxy for tracks.monochrome.st
+    if (pathname.startsWith('/api/tracks/')) {
+        const targetPath = req.url.replace(/^\/api\/tracks/, '');
+        const targetUrl = new URL(`https://tracks.monochrome.st${targetPath}`);
+
+        const proxyHeaders = {
+            ...req.headers,
+            host: 'tracks.monochrome.st',
+            origin: 'https://monochrome.st',
+            referer: 'https://monochrome.st/',
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        };
+        delete proxyHeaders['sec-fetch-dest'];
+        delete proxyHeaders['sec-fetch-mode'];
+        delete proxyHeaders['sec-fetch-site'];
+
+        const proxyReq = https.request(targetUrl, {
+            method: req.method,
+            headers: proxyHeaders
+        }, (proxyRes) => {
+            const resHeaders = { ...proxyRes.headers };
+            resHeaders['access-control-allow-origin'] = '*';
+            resHeaders['access-control-allow-methods'] = 'GET, POST, OPTIONS, HEAD';
+            resHeaders['access-control-allow-headers'] = '*';
+            resHeaders['access-control-expose-headers'] = 'Content-Range, Accept-Ranges, Content-Length, Content-Type, ETag, X-Cache';
+
+            if (targetPath.startsWith('/track/') && (resHeaders['content-type'] === 'application/octet-stream' || !resHeaders['content-type'])) {
+                resHeaders['content-type'] = 'audio/flac';
+            }
+
+            res.writeHead(proxyRes.statusCode, resHeaders);
+            proxyRes.pipe(res);
+        });
+
+        proxyReq.on('error', (err) => {
+            console.error('Tracks proxy error:', err);
+            if (!res.headersSent) {
+                res.writeHead(502, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Tracks proxy error', details: err.message }));
+            }
+        });
+
+        req.pipe(proxyReq);
         return;
     }
 
