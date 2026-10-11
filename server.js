@@ -90,9 +90,11 @@ function handleHttpRequest(req, res) {
         return;
     }
 
-    // Tracks API & Audio Streaming Proxy for tracks.monochrome.st
-    if (pathname.startsWith('/api/tracks/')) {
-        const targetPath = req.url.replace(/^\/api\/tracks/, '');
+    // Tracks API & Audio Streaming & Media Proxy for tracks.monochrome.st
+    if (pathname.startsWith('/api/tracks/') || pathname.startsWith('/proxy/')) {
+        const targetPath = pathname.startsWith('/api/tracks/')
+            ? req.url.replace(/^\/api\/tracks/, '')
+            : req.url;
         const targetUrl = new URL(`https://tracks.monochrome.st${targetPath}`);
 
         const proxyHeaders = {
